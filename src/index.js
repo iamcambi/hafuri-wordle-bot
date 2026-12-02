@@ -5,6 +5,7 @@ import { Client, Events, ChannelType } from '@fluxerjs/core';
 import { DailyGameManager } from './game.js';
 import { ANSWER_TIMEZONE, getTodayKey, puzzleNumber, ensureDailyPuzzle } from './daily.js';
 import { quietReply, quietSend } from './notifications.js';
+import { guardTwitterLinks } from './linkguard.js';
 import { recordResult, getStats, getHardMode, setHardMode, renderDistribution } from './stats.js';
 import {
   MAX_ATTEMPTS,
@@ -123,6 +124,11 @@ const messageQueues = new WeakMap();
 /** Preserve the order of each player's messages across asynchronous DM checks. */
 export async function handleMessage(message, games) {
   if (!message.author?.id || message.author.bot) return;
+  try {
+    if (await guardTwitterLinks(message)) return;
+  } catch (err) {
+    console.error('Link guard error:', err?.message || err);
+  }
   let queues = messageQueues.get(games);
   if (!queues) {
     queues = new Map();

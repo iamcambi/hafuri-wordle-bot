@@ -198,3 +198,7 @@ data/
   stats.json    — per-user all-time stats (created/updated at runtime)
   daily.json    — today's (and the last 14 days') shared word + player progress (created/updated at runtime)
 ```
+
+## Twitter/X link guard
+
+The bot watches community channels for `twitter.com` / `x.com` links. By default (`TWITTER_LINK_MODE=reroute`) it deletes the message and silently reposts it with links pointing at `fxtwitter.com` (override with `TWITTER_MIRROR_HOST`). Set `TWITTER_LINK_MODE=block` to delete and post a short notice instead. Requires the bot to have Manage Messages; without it, the bot replies with the rerouted link and leaves the original. DMs are never touched, and all posts are silent with mentions disabled.
