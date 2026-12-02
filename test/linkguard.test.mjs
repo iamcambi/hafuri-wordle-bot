@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+process.env.TWITTER_LINK_MODE = 'reroute';
 const { buildReplacement, guardTwitterLinks } = await import('../src/linkguard.js');
 const r = buildReplacement('look https://x.com/a/status/1?s=20 and https://twitter.com/b/status/2 ok', 'reroute');
 assert.equal(r.text, 'look https://fxtwitter.com/a/status/1?s=20 and https://fxtwitter.com/b/status/2 ok');
