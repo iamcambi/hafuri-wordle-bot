@@ -1,45 +1,42 @@
 import { silentMessage } from './notifications.js';
 
-// Matches twitter.com / x.com (and mobile./www. variants) status-style links.
-const LINK_RE = /https?:\/\/(?:www\.|mobile\.)?(?:twitter\.com|x\.com)(?:\/[^\s<>()]*)?/gi;
-// Facebook links are always blocked (no embed-friendly mirror).
-const FB_RE = /https?:\/\/(?:[a-z0-9-]+\.)*(?:facebook\.com|fb\.com|fb\.me|fb\.watch|fb\.gg|fbcdn\.net)(?:[\/?#][^\s<>()]*)?(?![\w.-])/gi;
-const MODE = () => (process.env.TWITTER_LINK_MODE || 'reroute').toLowerCase();
-const MIRROR = () => process.env.TWITTER_MIRROR_HOST || 'fxtwitter.com';
+// Domains that are blocked everywhere in the community: Twitter/X, its
+// shorteners and CDN, embed-fixer mirrors (vxtwitter, fxtwitter, fixupx...),
+// Nitter-style frontends, and Facebook. Subdomains are matched too.
+export const BLOCKED_DOMAINS = [
+  'twitter.com', 'x.com', 't.co', 'twimg.com', 'twitter.co',
+  'vxtwitter.com', 'fxtwitter.com', 'fixvx.com', 'fixupx.com', 'twittpr.com',
+  'girlcockx.com', 'stupidpenisx.com', 'xcancel.com', 'nitter.net', 'nitter.cz',
+  'nitter.poast.org', 'nitter.privacydev.net', 'nitter.it', 'nitter.nl',
+  'facebook.com', 'fb.com', 'fb.me', 'fb.watch', 'fb.gg', 'fbcdn.net',
+];
 
-export function findTwitterLinks(content = '') {
-  // Ignore links wrapped in <...> only if the user deliberately suppressed embeds? No: still handle them.
-  return [...content.matchAll(LINK_RE)].map((m) => m[0]);
+const esc = (d) => d.replace(/\./g, '\\.');
+// Optional scheme; host must not be preceded by a word char, dot, dash or @
+// (so notx.com, a.b@x.com and example.com/x.com do not match); must end at a
+// host boundary (so x.com.evil.org and x.community do not match).
+const BLOCK_RE = new RegExp(
+  `(?<![\\w.@/-])(?:https?:\\/\\/)?(?:[a-z0-9-]+\\.)*(?:${BLOCKED_DOMAINS.map(esc).join('|')})(?![\\w-]|\\.[a-z0-9])(?:[\\/?#:][^\\s<>()]*)?`,
+  'gi',
+);
+
+export function findBlockedLinks(content = '') {
+  return [...content.matchAll(BLOCK_RE)].map((m) => m[0]);
 }
 
-export function rerouteLink(url) {
-  const u = new URL(url);
-  u.hostname = MIRROR();
-  return u.toString();
-}
-
-/** Returns the replacement text for a message, or null if nothing to do. */
-export function findFacebookLinks(content = '') {
-  return [...content.matchAll(FB_RE)].map((m) => m[0]);
-}
-
-export function buildReplacement(content, mode = MODE()) {
-  const links = findTwitterLinks(content);
-  const fb = findFacebookLinks(content);
-  if (!links.length && !fb.length) return null;
-  if (mode === 'block' || fb.length) return { links: [...links, ...fb], text: null, facebook: fb.length > 0 };
-  const text = content.replace(LINK_RE, (l) => rerouteLink(l));
-  return { links, text };
+/** Returns details for a message that should be blocked, or null. */
+export function buildReplacement(content) {
+  const links = findBlockedLinks(content);
+  return links.length ? { links, text: null } : null;
 }
 
 /**
- * Block Facebook links and block or reroute Twitter/X links in community channels.
- * Returns true if the message was handled.
+ * Delete messages containing Twitter/X (in any form, including mirrors) or
+ * Facebook links, and post a silent notice. Returns true if handled.
  */
 export async function guardTwitterLinks(message) {
   if (!message.guildId) return false;
-  const result = buildReplacement(message.content || '');
-  if (!result) return false;
+  if (!buildReplacement(message.content || '')) return false;
   const mention = `<@${message.author.id}>`;
   let deleted = true;
   try {
@@ -47,16 +44,9 @@ export async function guardTwitterLinks(message) {
   } catch {
     deleted = false;
   }
-  let body;
-  if (result.text === null) {
-    body = deleted
-      ? `${mention}, Twitter/X and Facebook links aren't allowed in this server, so I removed your message.`
-      : `${mention}, Twitter/X and Facebook links aren't allowed in this server.`;
-  } else {
-    body = deleted
-      ? `${mention} shared:\n${result.text}`
-      : `Embed-friendly version:\n${result.text}`;
-  }
+  const body = deleted
+    ? `${mention}, Twitter/X (including mirrors like vxtwitter and fxtwitter) and Facebook links aren't allowed in this server, so I removed your message.`
+    : `${mention}, Twitter/X (including mirrors like vxtwitter and fxtwitter) and Facebook links aren't allowed in this server.`;
   const payload = silentMessage(body);
   try {
     const channel = message.channel || await message.resolveChannel?.();

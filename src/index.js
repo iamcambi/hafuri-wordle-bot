@@ -421,6 +421,16 @@ async function main() {
 
   client.on(Events.MessageCreate, (message) => handleMessage(message, games));
 
+  // Catch links added by editing a message after it was posted.
+  client.on(Events.MessageUpdate, async (_old, message) => {
+    try {
+      if (!message?.author?.id || message.author.bot) return;
+      await guardTwitterLinks(message);
+    } catch (err) {
+      console.error('Link guard (edit) error:', err?.message || err);
+    }
+  });
+
   const shutdown = async () => {
     console.log('Shutting down Wordle Bot...');
     try {
