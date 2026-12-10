@@ -74,6 +74,11 @@ function winnerLine(entry) {
   return `${entry.index + 1}. ${title}: ${top.join(' / ')} (${max})`;
 }
 
+// Read-only commands (list/results/help) share a per-thread cooldown so they
+// cannot flood the chat. While cooling down the bot stays silent.
+const lastRead = new Map();
+const cooldownMs = () => Number(process.env.TGA_READ_COOLDOWN_MS ?? 60000);
+
 const send = (message, text) => message.send(silentMessage(text));
 
 export async function handleTga(message) {
@@ -88,6 +93,12 @@ export async function handleTga(message) {
   if (hostOnly.includes(cmd) && !(await isHost(message))) {
     await send(message, 'Only the server owner can open or close polls. Use `!tga list` or `!tga results` to follow along.');
     return true;
+  }
+  if (['help', 'list', 'results'].includes(cmd) && !(await isHost(message))) {
+    const key = `${message.channelId}:${cmd}`;
+    const now = Date.now();
+    if (now - (lastRead.get(key) || 0) < cooldownMs()) return true;
+    lastRead.set(key, now);
   }
   if (cmd === 'help') {
     await send(message, [
