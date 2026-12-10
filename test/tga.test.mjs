@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+process.env.TGA_STATE_FILE = join(mkdtempSync(join(tmpdir(), 'tga-')), 'tga.json');
+process.env.TGA_THREAD_ID = 'thr';
+const { handleTga } = await import('../src/tga.js');
+const store = new Map(); let seq = 0; const sent = [];
+function mkMsg(content, { user = 'owner', channel = 'thr' } = {}) {
+  return {
+    content, channelId: channel, guildId: 'g', author: { id: user },
+    client: {
+      guilds: { fetch: async () => ({ ownerId: 'owner' }) },
+      channels: { fetchMessage: async (_c, id) => store.get(id) },
+    },
+    send: async (p) => {
+      const id = String(++seq);
+      const o = { id, content: p.content, reactions: [], flags: p.flags, allowedMentions: p.allowedMentions,
+        react: async (e) => { o.reactions.push({ emoji: { name: e }, count: 1, me: true }); },
+        edit: async (x) => { o.content = x.content; } };
+      store.set(id, o); sent.push(o); return o;
+    },
+  };
+}
+const vote = (o, k, n) => { o.reactions[k].count += n; };
+await handleTga(mkMsg('!tga next', { user: 'rando' }));
+assert.match(sent.at(-1).content, /Only the server owner/);
+assert.equal(await handleTga(mkMsg('!tga next', { channel: 'other' })), false);
+assert.equal(await handleTga(mkMsg('hello')), false);
+await handleTga(mkMsg('!tga next'));
+const p1 = sent.at(-1);
+assert.match(p1.content, /Poll 1\/30: Game of the Year/);
+assert.equal(p1.reactions.length, 6);
+assert.equal(p1.flags, 4096);
+vote(p1, 2, 3); vote(p1, 0, 1);
+await handleTga(mkMsg('!tga next'));
+assert.match(p1.content, /CLOSED/);
+assert.match(p1.content, /Grand Theft Auto VI \(Rockstar Games\) — 3 votes/);
+const p2 = sent.at(-1);
+assert.match(p2.content, /Poll 2\/30/);
+await handleTga(mkMsg('!tga list', { user: 'rando' }));
+const list = sent.at(-1).content;
+assert.match(list, /✅ 1\. Game of the Year/); assert.match(list, /🔴 LIVE 2\. Best Game Direction/);
+assert.equal(list.split('\n').length, 31);
+vote(p2, 1, 2);
+await handleTga(mkMsg('!tga close'));
+await handleTga(mkMsg('!tga results', { user: 'rando' }));
+const res = sent.at(-1).content;
+assert.match(res, /1\. Game of the Year: Grand Theft Auto VI \(Rockstar Games\) \(3\)/);
+assert.match(res, /2\. Best Game Direction: Grand Theft Auto VI \(2\)/);
+await handleTga(mkMsg('!tga open 30'));
+assert.match(sent.at(-1).content, /Poll 30\/30/);
+await handleTga(mkMsg('!tga open 30'));
+assert.match(sent.at(-1).content, /already opened/);
+await handleTga(mkMsg('!tga open 99'));
+assert.match(sent.at(-1).content, /1 to 30/);
+for (let i = 0; i < 40; i++) await handleTga(mkMsg('!tga next'));
+assert.match(sent.at(-1).content, /last category/);
+console.log('tga ok');

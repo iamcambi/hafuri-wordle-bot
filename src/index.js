@@ -6,6 +6,7 @@ import { DailyGameManager } from './game.js';
 import { ANSWER_TIMEZONE, getTodayKey, puzzleNumber, ensureDailyPuzzle } from './daily.js';
 import { quietReply, quietSend } from './notifications.js';
 import { guardTwitterLinks } from './linkguard.js';
+import { handleTga } from './tga.js';
 import { recordResult, getStats, getHardMode, setHardMode, renderDistribution } from './stats.js';
 import {
   MAX_ATTEMPTS,
@@ -128,6 +129,11 @@ export async function handleMessage(message, games) {
     if (await guardTwitterLinks(message)) return;
   } catch (err) {
     console.error('Link guard error:', err?.message || err);
+  }
+  try {
+    if (await handleTga(message)) return;
+  } catch (err) {
+    console.error('TGA poll error:', err?.message || err);
   }
   let queues = messageQueues.get(games);
   if (!queues) {
