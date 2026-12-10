@@ -81,6 +81,16 @@ const cooldownMs = () => Number(process.env.TGA_READ_COOLDOWN_MS ?? 60000);
 
 const send = (message, text) => message.send(silentMessage(text));
 
+// Long lists go to the requester's DM so they never fill up the thread.
+async function dmOrNote(message, text) {
+  try {
+    await message.author.send(silentMessage(text));
+    await send(message, 'Sent you the full list by DM.');
+  } catch {
+    await send(message, "I couldn't DM you. Enable direct messages from this community and try again.");
+  }
+}
+
 export async function handleTga(message) {
   if (!threadId() || message.channelId !== threadId()) return false;
   const content = (message.content || '').trim();
@@ -103,17 +113,22 @@ export async function handleTga(message) {
   if (cmd === 'help') {
     await send(message, [
       '**Game Awards polls** - one live poll at a time, so nothing to scroll through.',
-      '`!tga list` - every category in one compact list',
-      '`!tga results` - winners of the community votes so far, in one message',
+      '`!tga list` - what is live and what is next (short). `!tga list all` DMs you every category',
+      '`!tga results` - the latest community picks (short). `!tga results all` DMs you the full set',
       'Host only: `!tga next` opens the next category (and closes the current one), `!tga open <number>` jumps to a category, `!tga close` closes the live one.',
     ].join('\n'));
   } else if (cmd === 'list') {
-    const lines = POLLS.map(([title], i) => {
-      const e = state.polls[i];
-      const mark = state.current === i ? '🔴 LIVE' : e?.closed ? '✅' : '▫️';
-      return `${mark} ${i + 1}. ${title}`;
-    });
-    await send(message, `**All categories** (🔴 live, ✅ closed)\n${lines.join('\n')}`);
+    if (arg.toLowerCase() === 'all') {
+      const full = POLLS.map(([title], i) => `${state.current === i ? '🔴' : state.polls[i]?.closed ? '✅' : '▫️'} ${i + 1}. ${title}`);
+      await dmOrNote(message, `**All ${POLLS.length} categories** (🔴 live, ✅ closed)\n${full.join('\n')}`);
+    } else {
+      const done = Object.values(state.polls).filter((e) => e.closed).length;
+      const live = state.current === null ? 'none right now' : `${state.current + 1}. ${POLLS[state.current][0]}`;
+      let nextIdx = 0;
+      while (nextIdx < POLLS.length && state.polls[nextIdx]) nextIdx++;
+      const next = nextIdx < POLLS.length ? `${nextIdx + 1}. ${POLLS[nextIdx][0]}` : 'none, that was the last one';
+      await send(message, `🔴 Live: ${live} · ✅ ${done}/${POLLS.length} closed · Up next: ${next}\n(Full category list by DM: \`!tga list all\`)`);
+    }
   } else if (cmd === 'results') {
     const closed = Object.values(state.polls).filter((e) => e.closed).sort((a, b) => a.index - b.index);
     let live = '';
@@ -121,9 +136,15 @@ export async function handleTga(message) {
       const { counts } = await tallyFor(message, state.polls[state.current]);
       live = `\n🔴 Live now: ${POLLS[state.current][0]} (${counts.reduce((a, b) => a + b, 0)} votes so far)`;
     }
-    await send(message, closed.length
-      ? `**Community picks so far**\n${closed.map(winnerLine).join('\n')}${live}`
-      : `No polls have closed yet.${live}`);
+    if (arg.toLowerCase() === 'all') {
+      await dmOrNote(message, closed.length ? `**Community picks so far**\n${closed.map(winnerLine).join('\n')}${live}` : `No polls have closed yet.${live}`);
+    } else if (!closed.length) {
+      await send(message, `No polls have closed yet.${live}`);
+    } else {
+      const recent = closed.slice(-3);
+      const more = closed.length > recent.length ? `\n(+${closed.length - recent.length} earlier by DM: \`!tga results all\`)` : '';
+      await send(message, `**Latest community picks**\n${recent.map(winnerLine).join('\n')}${live}${more}`);
+    }
   } else if (cmd === 'next') {
     let i = 0;
     while (i < POLLS.length && state.polls[i]) i++;

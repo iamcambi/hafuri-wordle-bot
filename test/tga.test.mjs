@@ -5,10 +5,10 @@ import { join } from 'node:path';
 process.env.TGA_STATE_FILE = join(mkdtempSync(join(tmpdir(), 'tga-')), 'tga.json');
 process.env.TGA_THREAD_ID = 'thr';
 const { handleTga } = await import('../src/tga.js');
-const store = new Map(); let seq = 0; const sent = [];
+const dms = []; const store = new Map(); let seq = 0; const sent = [];
 function mkMsg(content, { user = 'owner', channel = 'thr' } = {}) {
   return {
-    content, channelId: channel, guildId: 'g', author: { id: user },
+    content, channelId: channel, guildId: 'g', author: { id: user, send: async (p) => { dms.push(p.content); } },
     client: {
       guilds: { fetch: async () => ({ ownerId: 'owner' }) },
       channels: { fetchMessage: async (_c, id) => store.get(id) },
@@ -44,14 +44,24 @@ await handleTga(mkMsg('!tga list', { user: 'rando2' }));
 await handleTga(mkMsg('!tga list', { user: 'rando' }));
 assert.equal(sent.length - before, 1, 'repeat list calls are throttled to one message');
 const list = sent.at(-1).content;
-assert.match(list, /✅ 1\. Game of the Year/); assert.match(list, /🔴 LIVE 2\. Best Game Direction/);
-assert.equal(list.split('\n').length, 31);
+assert.match(list, /Live: 2\. Best Game Direction/); assert.match(list, /1\/30 closed/); assert.match(list, /Up next: 3\. Best Narrative/);
+assert.ok(list.split('\n').length <= 2, 'list stays short in chat');
+process.env.TGA_READ_COOLDOWN_MS = '0';
+const b2 = sent.length;
+await handleTga(mkMsg('!tga list all', { user: 'rando' }));
+assert.equal(sent.length - b2, 1);
+assert.match(sent.at(-1).content, /by DM/);
+assert.equal(dms.at(-1).split('\n').length, 31);
+assert.match(dms.at(-1), /✅ 1\. Game of the Year/);
+assert.match(dms.at(-1), /🔴 2\. Best Game Direction/);
+process.env.TGA_READ_COOLDOWN_MS = '60000';
 vote(p2, 1, 2);
 await handleTga(mkMsg('!tga close'));
 process.env.TGA_READ_COOLDOWN_MS = '0';
 await handleTga(mkMsg('!tga results', { user: 'rando' }));
 const res = sent.at(-1).content;
 assert.match(res, /1\. Game of the Year: Grand Theft Auto VI \(Rockstar Games\) \(3\)/);
+assert.ok(res.split('\n').length <= 5, 'results stay short in chat');
 assert.match(res, /2\. Best Game Direction: Grand Theft Auto VI \(2\)/);
 await handleTga(mkMsg('!tga open 30'));
 assert.match(sent.at(-1).content, /Poll 30\/30/);
