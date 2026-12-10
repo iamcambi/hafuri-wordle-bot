@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import { extractWinners } from '../src/tgafeed.js';
+import { readFileSync } from 'node:fs';
+const P = JSON.parse(readFileSync(new URL('../src/tga-polls.json', import.meta.url), 'utf8'));
+const idx = (t) => P.findIndex(([x]) => x === t);
+const none = '<table>' + P.map(([t, o]) => `<tr><td>${t}</td><td>Not announced yet</td><td>${o.join('; ')}</td></tr>`).join('') + '</table>';
+assert.deepEqual(extractWinners(none), [], 'nothing announced -> no winners (nominee lists must not count)');
+const gotyOpt = P[0][1][2];
+const tbl = none.replace(`<td>${P[0][0]}</td><td>Not announced yet</td>`, `<td>${P[0][0]}</td><td>${gotyOpt}</td>`);
+assert.deepEqual(extractWinners(tbl), [{ index: 0, option: 2 }]);
+const nar = idx('Best Narrative');
+const prose = `<p>Best Narrative: the winner is ${P[nar][1][1]}!</p><p>Best RPG nominees are ${P[idx('Best RPG')][1].join(', ')}</p><p>${P[nar][1][0]} and ${P[nar][1][1]} were both nominated for Best Narrative, who wins?</p>`;
+assert.deepEqual(extractWinners(prose), [{ index: nar, option: 1 }]);
+assert.deepEqual(extractWinners('<p>Welcome to the show, winner of nothing yet</p>'), []);
+console.log('tgafeed ok');

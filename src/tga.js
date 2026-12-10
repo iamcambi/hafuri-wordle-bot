@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from '
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { silentMessage } from './notifications.js';
+import { fetchWinners } from './tgafeed.js';
 
 const POLLS = JSON.parse(readFileSync(new URL('./tga-polls.json', import.meta.url), 'utf8'));
 const KEYS = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6️⃣'];
@@ -9,7 +10,7 @@ const stateFile = () => process.env.TGA_STATE_FILE || fileURLToPath(new URL('../
 const threadId = () => process.env.TGA_THREAD_ID;
 
 function load() {
-  try { return JSON.parse(readFileSync(stateFile(), 'utf8')); } catch { return { polls: {}, current: null }; }
+  try { return JSON.parse(readFileSync(stateFile(), 'utf8')); } catch { return { polls: {}, current: null, winners: {}, auto: null }; }
 }
 function save(state) {
   const f = stateFile();
@@ -19,11 +20,11 @@ function save(state) {
   renameSync(tmp, f);
 }
 
-function pollText(i, { closed = false, tally = null } = {}) {
+function pollText(i, { closed = false, tally = null, winner = null } = {}) {
   const [title, opts] = POLLS[i];
   const head = `**Poll ${i + 1}/${POLLS.length}: ${title}**${closed ? ' - CLOSED' : ''}`;
   const lines = opts.map((o, k) => `${KEYS[k]} ${o}${tally ? ` — ${tally[k]} vote${tally[k] === 1 ? '' : 's'}` : ''}`);
-  if (closed) return `${head}\n${lines.join('\n')}`;
+  if (closed) return `${head}\n${lines.join('\n')}${winner === null ? '' : `\n🏆 Winner: ${POLLS[i][1][winner]}`}`;
   return `${head}\n${lines.join('\n')}\nReact with the number of your pick. Votes lock when this poll closes.`;
 }
 
@@ -50,7 +51,7 @@ async function closeCurrent(message, state) {
   if (state.current === null) return null;
   const entry = state.polls[state.current];
   const { counts, m } = await tallyFor(message, entry);
-  await m.edit({ content: pollText(entry.index, { closed: true, tally: counts }), allowedMentions: { parse: [] } });
+  await m.edit({ content: pollText(entry.index, { closed: true, tally: counts, winner: state.winners?.[entry.index] ?? null }), allowedMentions: { parse: [] } });
   entry.closed = true; entry.counts = counts;
   state.current = null;
   save(state);
@@ -66,12 +67,13 @@ async function openPoll(message, state, i) {
   save(state);
 }
 
-function winnerLine(entry) {
+function winnerLine(entry, actual) {
   const [title, opts] = POLLS[entry.index];
   const max = Math.max(...entry.counts);
-  if (max === 0) return `${entry.index + 1}. ${title}: no votes`;
-  const top = opts.filter((_, k) => entry.counts[k] === max);
-  return `${entry.index + 1}. ${title}: ${top.join(' / ')} (${max})`;
+  const pick = max === 0 ? 'no votes' : `${opts.filter((_, k) => entry.counts[k] === max).join(' / ')} (${max})`;
+  if (actual === undefined || actual === null) return `${entry.index + 1}. ${title}: ${pick}`;
+  const hit = max > 0 && entry.counts[actual] === max ? '✅' : '❌';
+  return `${entry.index + 1}. ${title}: you picked ${pick} · winner ${opts[actual]} ${hit}`;
 }
 
 // Read-only commands (list/results/help) share a per-thread cooldown so they
@@ -99,7 +101,7 @@ export async function handleTga(message) {
   const cmd = (m[1] || 'help').toLowerCase();
   const arg = (m[2] || '').trim();
   const state = load();
-  const hostOnly = ['next', 'open', 'close'];
+  const hostOnly = ['next', 'open', 'close', 'auto'];
   if (hostOnly.includes(cmd) && !(await isHost(message))) {
     await send(message, 'Only the server owner can open or close polls. Use `!tga list` or `!tga results` to follow along.');
     return true;
@@ -137,13 +139,28 @@ export async function handleTga(message) {
       live = `\n🔴 Live now: ${POLLS[state.current][0]} (${counts.reduce((a, b) => a + b, 0)} votes so far)`;
     }
     if (arg.toLowerCase() === 'all') {
-      await dmOrNote(message, closed.length ? `**Community picks so far**\n${closed.map(winnerLine).join('\n')}${live}` : `No polls have closed yet.${live}`);
+      await dmOrNote(message, closed.length ? `**Community picks so far**\n${closed.map((e) => winnerLine(e, state.winners?.[e.index])).join('\n')}${live}` : `No polls have closed yet.${live}`);
     } else if (!closed.length) {
       await send(message, `No polls have closed yet.${live}`);
     } else {
       const recent = closed.slice(-3);
       const more = closed.length > recent.length ? `\n(+${closed.length - recent.length} earlier by DM: \`!tga results all\`)` : '';
-      await send(message, `**Latest community picks**\n${recent.map(winnerLine).join('\n')}${live}${more}`);
+      await send(message, `**Latest community picks**\n${recent.map((e) => winnerLine(e, state.winners?.[e.index])).join('\n')}${live}${more}`);
+    }
+  } else if (cmd === 'auto') {
+    if (/^off$/i.test(arg)) {
+      state.auto = null; save(state); stopWatcher();
+      await send(message, 'Auto winner tracking is off.');
+    } else if (/^https?:\/\//i.test(arg)) {
+      try {
+        const found = await fetchWinners(arg);
+        state.auto = { url: arg }; save(state); startWatcher(message.client);
+        await send(message, `Auto winner tracking is on. I read ${found.length} announced winner${found.length === 1 ? '' : 's'} from that page so far and will check it every 30 seconds. I close the live poll and post the real winner when a category resolves. I can't hear the stream, so open polls with \`!tga next\`. Turn off with \`!tga auto off\`.`);
+      } catch (err) {
+        await send(message, `I couldn't read that page (${err.message}). Auto tracking is off.`);
+      }
+    } else {
+      await send(message, state.auto ? `Auto tracking is on (${state.auto.url}). Use \`!tga auto off\` to stop, or \`!tga auto <url>\` to change the page.` : 'Auto tracking is off. Start it with `!tga auto <live results page url>`.');
     }
   } else if (cmd === 'next') {
     let i = 0;
@@ -164,4 +181,48 @@ export async function handleTga(message) {
     await send(message, 'Unknown command. Try `!tga help`.');
   }
   return true;
+}
+
+// ---- Winner follower -------------------------------------------------------
+let timer = null;
+let polling = false;
+export function stopWatcher() { if (timer) clearInterval(timer); timer = null; }
+
+async function sendToThread(client, text) {
+  const parent = await client.channels.fetch(process.env.TGA_PARENT_ID);
+  const sendFn = Object.getPrototypeOf(parent).send;
+  return sendFn.call({ id: threadId(), client }, silentMessage(text));
+}
+
+export async function checkWinners(client, fetcher = fetchWinners, sender = sendToThread) {
+  const state = load();
+  if (!state.auto?.url || polling) return 0;
+  polling = true;
+  try {
+    const found = await fetcher(state.auto.url);
+    state.winners ||= {};
+    let fresh = 0;
+    for (const { index, option } of found) {
+      if (state.winners[index] !== undefined) continue;
+      state.winners[index] = option; fresh++;
+      save(state);
+      const [title, opts] = POLLS[index];
+      const entry = state.polls[index];
+      const fake = { client, channelId: threadId() };
+      if (state.current === index) await closeCurrent(fake, state);
+      let note = `🏆 **${title}**: ${opts[option]}`;
+      if (entry?.counts) note += entry.counts[option] === Math.max(...entry.counts) && entry.counts[option] > 0 ? ' - the community called it ✅' : ' - the community picked differently ❌';
+      await sender(client, note);
+    }
+    return fresh;
+  } catch (err) {
+    console.error('TGA winner check failed:', err?.message || err);
+    return 0;
+  } finally { polling = false; }
+}
+
+export function startWatcher(client) {
+  stopWatcher();
+  if (!load().auto?.url || !threadId() || !process.env.TGA_PARENT_ID) return;
+  timer = setInterval(() => checkWinners(client), Number(process.env.TGA_POLL_MS || 30000));
 }

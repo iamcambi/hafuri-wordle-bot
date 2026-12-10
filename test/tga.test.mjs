@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 process.env.TGA_STATE_FILE = join(mkdtempSync(join(tmpdir(), 'tga-')), 'tga.json');
 process.env.TGA_THREAD_ID = 'thr';
-const { handleTga } = await import('../src/tga.js');
+const { handleTga, checkWinners } = await import('../src/tga.js');
 const dms = []; const store = new Map(); let seq = 0; const sent = [];
 function mkMsg(content, { user = 'owner', channel = 'thr' } = {}) {
   return {
@@ -71,4 +71,37 @@ await handleTga(mkMsg('!tga open 99'));
 assert.match(sent.at(-1).content, /1 to 30/);
 for (let i = 0; i < 40; i++) await handleTga(mkMsg('!tga next'));
 assert.match(sent.at(-1).content, /last category/);
+// --- winner follower ---
+{
+  const posts = [];
+  const sender = async (_c, text) => { posts.push(text); };
+  const client = mkMsg('x').client;
+  (await import('node:fs')).writeFileSync(process.env.TGA_STATE_FILE, JSON.stringify({ polls: {}, current: null, winners: {}, auto: null }));
+  await handleTga(mkMsg('!tga auto'));
+  assert.match(sent.at(-1).content, /off/);
+  // seed state: open a fresh poll for category 4 and vote on it
+  await handleTga(mkMsg('!tga open 4'));
+  const live = sent.at(-1);
+  const state = JSON.parse((await import('node:fs')).readFileSync(process.env.TGA_STATE_FILE, 'utf8'));
+  state.auto = { url: 'http://feed.test' };
+  (await import('node:fs')).writeFileSync(process.env.TGA_STATE_FILE, JSON.stringify(state));
+  vote(live, 0, 2);
+  assert.equal(await checkWinners(client, async () => [], sender), 0);
+  assert.equal(await checkWinners(client, async () => { throw new Error('down'); }, sender), 0, 'fetch errors are ignored');
+  assert.equal(posts.length, 0);
+  assert.equal(await checkWinners(client, async () => [{ index: 3, option: 0 }], sender), 1);
+  assert.match(live.content, /CLOSED/);
+  assert.match(live.content, /🏆 Winner: /);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /community called it/);
+  assert.equal(await checkWinners(client, async () => [{ index: 3, option: 0 }], sender), 0, 'no repeat announcements');
+  assert.equal(posts.length, 1);
+  assert.equal(await checkWinners(client, async () => [{ index: 9, option: 1 }], sender), 1, 'winner for unopened poll is noted only');
+  assert.match(posts[1], /^🏆/);
+  const nopen = sent.length;
+  assert.equal(sent.length, nopen, 'no polls opened automatically');
+  process.env.TGA_READ_COOLDOWN_MS = '0';
+  await handleTga(mkMsg('!tga results', { user: 'rando3' }));
+  assert.match(sent.at(-1).content, /winner .* ✅/);
+}
 console.log('tga ok');
